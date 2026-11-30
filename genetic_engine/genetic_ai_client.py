@@ -1,17 +1,31 @@
 """
 Genetic AI Client - Google Gemini integration for genetic-hexagram analysis
+
+Modernized (2026-11-30, per Issue #1): google-genai SDK + gemini-3.6-flash.
+The old google-generativeai SDK (genai.configure / GenerativeModel) is
+deprecated and its 'gemini-pro' model retired — the client was silently
+failing even with a valid key. The 503 retry pattern is ported from
+sync-g-code's battle-tested window.
 """
-import logging
 import json
-from typing import Dict, List, Optional, Any
+import logging
+import time
+from typing import Any, Dict, List, Optional
+
 from django.conf import settings
-import google.generativeai as genai
 
 logger = logging.getLogger(__name__)
+
+# Ported from sync-g-code: the free tier serves 503 "high demand" bursts;
+# retry with exponential backoff up to ~17 minutes before falling to mock.
+RETRYABLE_STATUS = ("503", "504", "429")
+MAX_ATTEMPTS = 8
+BASE_BACKOFF_SECONDS = 30.0
 
 
 class GeneticAIError(Exception):
     """Custom exception for Genetic AI operations"""
+
     pass
 
 
@@ -34,13 +48,42 @@ class GeneticGeminiClient:
             api_key: Google API key (uses settings if not provided)
         """
         self.api_key = api_key or settings.GEMINI_API_KEY
+        self.client = None
         if not self.api_key:
             logger.warning("No Gemini API key provided")
-            self.model = None
         else:
-            genai.configure(api_key=self.api_key)
-            self.model = genai.GenerativeModel('gemini-pro')
-            logger.info("GeneticGeminiClient initialized")
+            try:
+                from google import genai as google_genai
+
+                self.client = google_genai.Client(api_key=self.api_key)
+                logger.info("GeneticGeminiClient initialized (google-genai SDK)")
+            except ImportError:
+                logger.warning(
+                    "google-genai package not installed; pip install google-genai"
+                )
+
+    def _generate(self, prompt: str) -> Optional[str]:
+        """Send a prompt with retry on 503/429; None = give up (use mock)."""
+        if not self.client:
+            return None
+        backoff = BASE_BACKOFF_SECONDS
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                response = self.client.models.generate_content(
+                    model="gemini-3.6-flash", contents=prompt
+                )
+                if response.text:
+                    return response.text
+                logger.warning(f"Empty response (attempt {attempt + 1})")
+            except Exception as e:
+                retryable = any(code in str(e) for code in RETRYABLE_STATUS)
+                if not retryable or attempt == MAX_ATTEMPTS - 1:
+                    logger.error(f"Gemini call failed: {e}")
+                    return None
+                logger.warning(f"Retryable error (attempt {attempt + 1}): {e}")
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 600.0)  # cap at 10 min per sleep
+        return None
 
     def generate_hexagram_interpretation(
         self,
@@ -49,7 +92,7 @@ class GeneticGeminiClient:
         hexagram_binary: str,
         codon: Optional[str] = None,
         amino_acid: Optional[str] = None,
-        context: Optional[str] = None
+        context: Optional[str] = None,
     ) -> Dict[str, str]:
         """
         Generate AI interpretation of a hexagram in biological context.
@@ -65,26 +108,22 @@ class GeneticGeminiClient:
         Returns:
             Dictionary with interpretation components
         """
-        if not self.model:
+        if not self.client:
             return self._mock_interpretation(hexagram_number)
 
         prompt = self._build_interpretation_prompt(
-            hexagram_number, hexagram_name, hexagram_binary,
-            codon, amino_acid, context
+            hexagram_number, hexagram_name, hexagram_binary, codon, amino_acid, context
         )
-
-        try:
-            response = self.model.generate_content(prompt)
-            return self._parse_interpretation_response(response.text)
-        except Exception as e:
-            logger.error(f"Error generating interpretation: {e}")
+        text = self._generate(prompt)
+        if text is None:
             return self._mock_interpretation(hexagram_number)
+        return self._parse_interpretation_response(text)
 
     def induce_codon_hexagram_mapping(
         self,
         codons: List[str],
         amino_acids: List[str],
-        existing_mappings: Optional[Dict[str, int]] = None
+        existing_mappings: Optional[Dict[str, int]] = None,
     ) -> Dict[str, Any]:
         """
         Use AI to induce optimal codon-to-hexagram mappings.
@@ -101,25 +140,17 @@ class GeneticGeminiClient:
         Returns:
             Dictionary with suggested mappings and rationale
         """
-        if not self.model:
+        if not self.client:
             return self._mock_mapping_induction(codons)
 
-        prompt = self._build_mapping_prompt(
-            codons, amino_acids, existing_mappings
-        )
-
-        try:
-            response = self.model.generate_content(prompt)
-            return self._parse_mapping_response(response.text, codons)
-        except Exception as e:
-            logger.error(f"Error inducing mapping: {e}")
+        prompt = self._build_mapping_prompt(codons, amino_acids, existing_mappings)
+        text = self._generate(prompt)
+        if text is None:
             return self._mock_mapping_induction(codons)
+        return self._parse_mapping_response(text, codons)
 
     def analyze_sequence_patterns(
-        self,
-        sequence: str,
-        hexagram_sequence: List[int],
-        amino_acid_sequence: str
+        self, sequence: str, hexagram_sequence: List[int], amino_acid_sequence: str
     ) -> Dict[str, Any]:
         """
         Analyze patterns in a genetic sequence with hexagram correlations.
@@ -132,25 +163,19 @@ class GeneticGeminiClient:
         Returns:
             Dictionary with pattern analysis
         """
-        if not self.model:
+        if not self.client:
             return self._mock_pattern_analysis(sequence)
 
         prompt = self._build_pattern_analysis_prompt(
             sequence, hexagram_sequence, amino_acid_sequence
         )
-
-        try:
-            response = self.model.generate_content(prompt)
-            return self._parse_pattern_response(response.text)
-        except Exception as e:
-            logger.error(f"Error analyzing patterns: {e}")
+        text = self._generate(prompt)
+        if text is None:
             return self._mock_pattern_analysis(sequence)
+        return self._parse_pattern_response(text)
 
     def synthesize_biological_hexagram_meaning(
-        self,
-        biological_concept: str,
-        hexagram_number: int,
-        hexagram_name: str
+        self, biological_concept: str, hexagram_number: int, hexagram_name: str
     ) -> str:
         """
         Synthesize biological concept with hexagram wisdom.
@@ -163,7 +188,7 @@ class GeneticGeminiClient:
         Returns:
             Synthesized interpretation text
         """
-        if not self.model:
+        if not self.client:
             return self._mock_synthesis(biological_concept, hexagram_name)
 
         prompt = f"""
@@ -177,13 +202,10 @@ class GeneticGeminiClient:
 
         Format as a cohesive, insightful paragraph.
         """
-
-        try:
-            response = self.model.generate_content(prompt)
-            return response.text.strip()
-        except Exception as e:
-            logger.error(f"Error synthesizing meaning: {e}")
+        text = self._generate(prompt)
+        if text is None:
             return self._mock_synthesis(biological_concept, hexagram_name)
+        return text.strip()
 
     def _build_interpretation_prompt(
         self,
@@ -192,7 +214,7 @@ class GeneticGeminiClient:
         hexagram_binary: str,
         codon: Optional[str],
         amino_acid: Optional[str],
-        context: Optional[str]
+        context: Optional[str],
     ) -> str:
         """Build prompt for hexagram interpretation"""
         prompt = f"""
@@ -224,7 +246,7 @@ class GeneticGeminiClient:
         self,
         codons: List[str],
         amino_acids: List[str],
-        existing_mappings: Optional[Dict[str, int]]
+        existing_mappings: Optional[Dict[str, int]],
     ) -> str:
         """Build prompt for mapping induction"""
         prompt = "Analyze these codons and suggest hexagram mappings:\n\n"
@@ -250,10 +272,7 @@ class GeneticGeminiClient:
         return prompt
 
     def _build_pattern_analysis_prompt(
-        self,
-        sequence: str,
-        hexagram_sequence: List[int],
-        amino_acid_sequence: str
+        self, sequence: str, hexagram_sequence: List[int], amino_acid_sequence: str
     ) -> str:
         """Build prompt for pattern analysis"""
         prompt = f"""
@@ -279,26 +298,25 @@ class GeneticGeminiClient:
             # Try to parse as JSON
             data = json.loads(response_text)
             return {
-                'traditional_meaning': data.get('traditional_meaning', ''),
-                'biological_significance': data.get('biological_significance', ''),
-                'synthesis': data.get('synthesis', ''),
-                'keywords': data.get('keywords', [])
+                "traditional_meaning": data.get("traditional_meaning", ""),
+                "biological_significance": data.get("biological_significance", ""),
+                "synthesis": data.get("synthesis", ""),
+                "keywords": data.get("keywords", []),
             }
         except json.JSONDecodeError:
             # Fallback: parse as text
-            return {
-                'interpretation': response_text,
-                'keywords': []
-            }
+            return {"interpretation": response_text, "keywords": []}
 
-    def _parse_mapping_response(self, response_text: str, codons: List[str]) -> Dict[str, Any]:
+    def _parse_mapping_response(
+        self, response_text: str, codons: List[str]
+    ) -> Dict[str, Any]:
         """Parse AI mapping response"""
         try:
             data = json.loads(response_text)
             return {
-                'mappings': data.get('mappings', []),
-                'approach': data.get('overall_approach', ''),
-                'confidence': 0.8
+                "mappings": data.get("mappings", []),
+                "approach": data.get("overall_approach", ""),
+                "confidence": 0.8,
             }
         except json.JSONDecodeError:
             return self._mock_mapping_induction(codons)
@@ -308,49 +326,44 @@ class GeneticGeminiClient:
         try:
             data = json.loads(response_text)
             return {
-                'patterns': data.get('patterns', []),
-                'transitions': data.get('transitions', []),
-                'insights': data.get('insights', ''),
-                'significance': data.get('significance', '')
+                "patterns": data.get("patterns", []),
+                "transitions": data.get("transitions", []),
+                "insights": data.get("insights", ""),
+                "significance": data.get("significance", ""),
             }
         except json.JSONDecodeError:
-            return {
-                'analysis': response_text,
-                'patterns': []
-            }
+            return {"analysis": response_text, "patterns": []}
 
     # Mock methods for when API is unavailable
     def _mock_interpretation(self, hexagram_number: int) -> Dict[str, str]:
         """Generate mock interpretation"""
         return {
-            'traditional_meaning': f"Traditional interpretation of hexagram {hexagram_number}",
-            'biological_significance': "Biological significance to be determined",
-            'synthesis': "Integration of ancient and modern wisdom",
-            'keywords': ["change", "balance", "transformation"]
+            "traditional_meaning": f"Traditional interpretation of hexagram {hexagram_number}",
+            "biological_significance": "Biological significance to be determined",
+            "synthesis": "Integration of ancient and modern wisdom",
+            "keywords": ["change", "balance", "transformation"],
         }
 
     def _mock_mapping_induction(self, codons: List[str]) -> Dict[str, Any]:
         """Generate mock mapping"""
         mappings = []
         for i, codon in enumerate(codons[:64], 1):
-            mappings.append({
-                'codon': codon,
-                'hexagram': i,
-                'rationale': 'Binary-based mapping'
-            })
+            mappings.append(
+                {"codon": codon, "hexagram": i, "rationale": "Binary-based mapping"}
+            )
         return {
-            'mappings': mappings,
-            'approach': 'Mock binary mapping',
-            'confidence': 0.5
+            "mappings": mappings,
+            "approach": "Mock binary mapping",
+            "confidence": 0.5,
         }
 
     def _mock_pattern_analysis(self, sequence: str) -> Dict[str, Any]:
         """Generate mock pattern analysis"""
         return {
-            'patterns': ['repetition', 'transition'],
-            'transitions': [],
-            'insights': 'Pattern analysis pending',
-            'significance': 'To be determined'
+            "patterns": ["repetition", "transition"],
+            "transitions": [],
+            "insights": "Pattern analysis pending",
+            "significance": "To be determined",
         }
 
     def _mock_synthesis(self, concept: str, hexagram_name: str) -> str:

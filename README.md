@@ -109,6 +109,39 @@ cp .env.example .env
 # Edit .env with your configuration
 ```
 
+#### 4a. Enable AI Interpretations (optional, recommended)
+
+The Gemini integration uses the modern `google-genai` SDK with
+`gemini-3.6-flash` (modernized 2026-11-30 per [Issue #1](https://github.com/Galen-Chu/physiological-g-code/issues/1)).
+Without a key the app runs fine — AI endpoints fall back to mock
+interpretations gracefully.
+
+**Steps:**
+
+1. Get a free API key from [Google AI Studio](https://aistudio.google.com/apikey)
+2. Add to `.env`:
+   ```env
+   GEMINI_API_KEY=AIza...your...key...
+   ```
+3. Install the SDK (already in `requirements.txt`, but verify):
+   ```bash
+   pip install google-genai
+   ```
+4. Restart the dev server — AI interpretation endpoints are now live
+
+**Where the key lives (and where it doesn't):**
+
+| Environment | Set? | Location |
+|---|---|---|
+| Local development | ✅ | `.env` file in project root |
+| GitHub Actions CI | ❌ not needed | Tests mock all AI calls |
+| Production deploy | ✅ | Platform environment variables (e.g. Vercel/Render Settings) |
+
+**Troubleshooting:**
+- `google-genai` not installed → mock fallback (warning in logs)
+- API key invalid → mock fallback (error in logs)
+- 503 "high demand" → automatic retry with ~17 min exponential backoff (sync-g-code pattern)
+
 #### 5. Database Setup
 
 ```bash

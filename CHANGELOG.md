@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — Roadmap
+
+### Phase 5 — CSV 匯出（planned 2026-11-30）
+- Export codon/hexagram/mapping data as specimen-consumable flat CSV
+- Pattern reuse: spiritual-g-code's `?as=csv` (Phase 8)
+
 ## [1.3.0] - 2026-08-14
 
 ### Fixed — critical blockers (the project previously crashed on `manage.py check`)
